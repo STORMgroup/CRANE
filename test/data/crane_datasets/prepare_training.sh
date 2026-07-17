@@ -4,7 +4,7 @@ set -e
 # This requires Dorado v1.4.0
 
 DATA_DIR="./CRANE_data/d0_ecoli_training"
-PREFIX="d1_ecoli_training"
+PREFIX="d0_ecoli_training"
 
 THREAD=$1
 
