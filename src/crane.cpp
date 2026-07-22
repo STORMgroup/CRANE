@@ -152,7 +152,8 @@ HMM load_hmm(const string& filename, float p_stay, float p_skip) {
 
 vector<int> viterbi_fast(
     const HMM& hmm,
-    const vector<float>& events
+    const vector<float>& events,
+    bool full_viterbi = false
 ) {
     int T = events.size();          // number of observations
     int N = hmm.means.size();       // number of states
@@ -212,32 +213,43 @@ vector<int> viterbi_fast(
             float best_score = -INFINITY;
             int best_prev = N;
 
-            // ---- adjacency predecessors ----
-            const vector<int>& preds = hmm.to_adj_list[s];
-            for (int k = 0; k < (int)preds.size(); ++k) {
-                int p = preds[k];
-
-                float score = dp[t-1][p] + hmm.log_transitions[p][s];
-                if (score > best_score) {
-                    best_score = score;
-                    best_prev = p;
+            if (full_viterbi) {
+                // ---- consider every possible predecessor state ----
+                for (int p = 0; p < N; ++p) {
+                    float score = dp[t-1][p] + hmm.log_transitions[p][s];
+                    if (score > best_score) {
+                        best_score = score;
+                        best_prev = p;
+                    }
                 }
-            }
-            // Also consider self
-            float score = dp[t-1][s] + hmm.log_transitions[s][s];
-            if (score > best_score) {
-                best_score = score;
-                best_prev = s; 
-            }
+            } else {
+                // ---- adjacency predecessors (sparse/approximate mode) ----
+                const vector<int>& preds = hmm.to_adj_list[s];
+                for (int k = 0; k < (int)preds.size(); ++k) {
+                    int p = preds[k];
 
-            // ---- also consider last_best_state ----
-            if (last_best_state < N) {
-                int p = last_best_state;
-                float score = dp[t-1][p] + hmm.log_transitions[p][s];
-
+                    float score = dp[t-1][p] + hmm.log_transitions[p][s];
+                    if (score > best_score) {
+                        best_score = score;
+                        best_prev = p;
+                    }
+                }
+                // Also consider self
+                float score = dp[t-1][s] + hmm.log_transitions[s][s];
                 if (score > best_score) {
                     best_score = score;
-                    best_prev = -p; 
+                    best_prev = s;
+                }
+
+                // ---- also consider last_best_state ----
+                if (last_best_state < N) {
+                    int p = last_best_state;
+                    float score2 = dp[t-1][p] + hmm.log_transitions[p][s];
+
+                    if (score2 > best_score) {
+                        best_score = score2;
+                        best_prev = -p;
+                    }
                 }
             }
 
@@ -252,7 +264,7 @@ vector<int> viterbi_fast(
             }
         }
 
-        // update for next iteration
+        // update for next iteration (unused when full_viterbi is true, harmless to keep)
         last_best_state = new_last_best_state;
     }
     // ================================
@@ -445,6 +457,7 @@ void worker_thread(
     int          window_size,
     bool         removing_noise,
     bool         removing_stays,
+    bool         full_viterbi,
     ThreadStats& stats)
 {
     double thread_total_ms = 0.0;
@@ -476,7 +489,7 @@ void worker_thread(
         auto t0 = std::chrono::steady_clock::now();
 
         // run viterbi
-        vector<int> path = viterbi_fast(hmm, events);
+        vector<int> path = viterbi_fast(hmm, events, full_viterbi);
 
         // remove stays
         if (removing_stays) {
@@ -523,6 +536,7 @@ int main(int argc, char* argv[]) {
     bool removing_noise = true;
     bool removing_stays = true;
     int  num_threads    = 1;
+    bool full_viterbi   = false;
 
     // ---- required positional args ----
     if (argc < 5) {
@@ -531,7 +545,8 @@ int main(int argc, char* argv[]) {
              << " [-t COUNT]"
              << " [--window-size N]"
              << " [--no-noise-removal]"
-             << " [--no-stay-removal]\n";
+             << " [--no-stay-removal]"
+             << " [--full-viterbi]\n";
         return 1;
     }
 
@@ -558,6 +573,9 @@ int main(int argc, char* argv[]) {
         }
         else if (arg == "--no-stay-removal") {
             removing_stays = false;
+        }
+        else if (arg == "--full-viterbi") {
+            full_viterbi = true;
         }
         else {
             cerr << "Warning: unknown argument ignored: " << arg << "\n";
@@ -595,6 +613,7 @@ int main(int argc, char* argv[]) {
             window_size,
             removing_noise,
             removing_stays,
+            full_viterbi,
             std::ref(stats[i])
         );
     }
