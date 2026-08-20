@@ -10,6 +10,7 @@
  */
 
 #include "rawhash_events.h"
+#include "perturb.h"
 
 #include <assert.h>
 #include <float.h>
@@ -187,13 +188,20 @@ static float *gen_events(const uint32_t *peaks, uint32_t peak_size,
  * @param threshold1     Short detector threshold (default 4.30265).
  * @param threshold2     Long detector threshold (default 2.57058).
  * @param peak_height    Minimum peak rise/fall (default 1.0).
+ * @param delete_pct     Percent of segmentation borders to randomly delete
+ *                       (0-100, default 0 = no-op). See perturb.h.
+ * @param insert_pct     Percent of events to randomly split with a new
+ *                       border (0-100, default 0 = no-op). See perturb.h.
+ * @param shift_pct      Percent of segmentation borders to randomly shift
+ *                       +/-1 (0-100, default 0 = no-op). See perturb.h.
  * @return Pointer to float array of events (caller must free via rh1_free).
  */
 float *rh1_detect_events(uint32_t s_len, const float *sig,
                          uint32_t *n_events,
                          uint32_t window_length1, uint32_t window_length2,
                          float threshold1, float threshold2,
-                         float peak_height)
+                         float peak_height,
+                         double delete_pct, double insert_pct, double shift_pct)
 {
     *n_events = 0;
     if (s_len == 0) return NULL;
@@ -221,15 +229,24 @@ float *rh1_detect_events(uint32_t s_len, const float *sig,
     uint32_t *peaks = (uint32_t *)malloc(s_len * sizeof(uint32_t));
     uint32_t n_peaks = gen_peaks(&short_det, &long_det, peak_height, peaks);
 
+    /* Apply --delete/--insert/--shift perturbations to the segmentation
+     * borders before computing event means. No-op when all three
+     * percentages are 0. */
+    uint32_t *p_peaks = NULL;
+    uint32_t  n_p_peaks = 0;
+    perturb_peaks(peaks, n_peaks, s_len, delete_pct, insert_pct, shift_pct,
+                  &p_peaks, &n_p_peaks, NULL);
+
     float *events = NULL;
-    if (n_peaks > 0)
-        events = gen_events(peaks, n_peaks, prefix_sum, s_len, n_events);
+    if (n_p_peaks > 0)
+        events = gen_events(p_peaks, n_p_peaks, prefix_sum, s_len, n_events);
 
     free(tstat1);
     free(tstat2);
     free(prefix_sum);
     free(prefix_sum_sq);
     free(peaks);
+    perturb_free(p_peaks);
 
     return events;
 }

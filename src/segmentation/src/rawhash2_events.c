@@ -11,6 +11,7 @@
  */
 
 #include "rawhash2_events.h"
+#include "perturb.h"
 
 #include <assert.h>
 #include <float.h>
@@ -196,9 +197,17 @@ static float calculate_mean_of_filtered_segment(float *segment,
 
 /* ---------- event generation (RawHash2: IQR-filtered + segment filter) --- */
 
+/**
+ * seg_perturbed, if non-NULL, has one entry per candidate peak in `peaks`
+ * (length peak_size). When seg_perturbed[pi] is nonzero, the segment ending
+ * at peaks[pi] bypasses the min_seg_len/max_seg_len filter -- it is kept
+ * even if the --delete/--insert/--shift perturbation pushed its length
+ * outside that range.
+ */
 static float *gen_events(float *sig, const uint32_t *peaks, uint32_t peak_size,
                          uint32_t s_len, uint32_t min_seg_len,
-                         uint32_t max_seg_len, uint32_t *n_events)
+                         uint32_t max_seg_len, const uint8_t *seg_perturbed,
+                         uint32_t *n_events)
 {
     uint32_t n_ev = 0;
     for (uint32_t pi = 0; pi < peak_size; ++pi)
@@ -212,7 +221,9 @@ static float *gen_events(float *sig, const uint32_t *peaks, uint32_t peak_size,
     for (uint32_t pi = 0; pi < peak_size && n_written < n_ev; pi++) {
         if (!(peaks[pi] > 0 && peaks[pi] < s_len)) continue;
         uint32_t segment_length = peaks[pi] - start_idx;
-        if (segment_length >= min_seg_len && segment_length < max_seg_len)
+        int in_range = segment_length >= min_seg_len && segment_length < max_seg_len;
+        int bypass = seg_perturbed && seg_perturbed[pi];
+        if (in_range || bypass)
             events[n_written++] = calculate_mean_of_filtered_segment(
                 sig + start_idx, segment_length);
         start_idx = peaks[pi];
@@ -250,6 +261,14 @@ static float *gen_events(float *sig, const uint32_t *peaks, uint32_t peak_size,
  * @param mean_sum         [in/out] Cumulative sum for normalization (init 0).
  * @param std_dev_sum      [in/out] Cumulative sum-of-squares (init 0).
  * @param n_events_sum     [in/out] Cumulative sample count (init 0).
+ * @param delete_pct       Percent of segmentation borders to randomly
+ *                         delete (0-100, default 0 = no-op). See perturb.h.
+ * @param insert_pct       Percent of events to randomly split with a new
+ *                         border (0-100, default 0 = no-op). See perturb.h.
+ * @param shift_pct        Percent of segmentation borders to randomly
+ *                         shift +/-1 (0-100, default 0 = no-op). See
+ *                         perturb.h. Segments touched by any of these three
+ *                         bypass the min_seg_len/max_seg_len filter above.
  * @return Pointer to float array of events (caller must free via rh2_free).
  */
 float *rh2_detect_events(uint32_t s_len, const float *sig,
@@ -259,7 +278,8 @@ float *rh2_detect_events(uint32_t s_len, const float *sig,
                          float peak_height,
                          uint32_t min_seg_len, uint32_t max_seg_len,
                          double *mean_sum, double *std_dev_sum,
-                         uint32_t *n_events_sum)
+                         uint32_t *n_events_sum,
+                         double delete_pct, double insert_pct, double shift_pct)
 {
     *n_events = 0;
     if (s_len == 0) return NULL;
@@ -297,11 +317,21 @@ float *rh2_detect_events(uint32_t s_len, const float *sig,
     rh2_detect_t *detectors[2] = {&short_det, &long_det};
     uint32_t n_peaks = gen_peaks(detectors, 2, peak_height, peaks);
 
+    /* Step 4b: Apply --delete/--insert/--shift perturbations to the
+     * segmentation borders. seg_perturbed flags let gen_events() bypass
+     * the min/max segment-length filter for segments the perturbation
+     * created or touched, so they survive even if pushed out of range. */
+    uint32_t *p_peaks = NULL;
+    uint32_t  n_p_peaks = 0;
+    uint8_t  *seg_perturbed = NULL;
+    perturb_peaks(peaks, n_peaks, n_signals, delete_pct, insert_pct, shift_pct,
+                  &p_peaks, &n_p_peaks, &seg_perturbed);
+
     /* Step 5: Generate events from peaks */
     float *events = NULL;
-    if (n_peaks > 0)
-        events = gen_events(norm_signals, peaks, n_peaks, n_signals,
-                            min_seg_len, max_seg_len, n_events);
+    if (n_p_peaks > 0)
+        events = gen_events(norm_signals, p_peaks, n_p_peaks, n_signals,
+                            min_seg_len, max_seg_len, seg_perturbed, n_events);
 
     free(tstat1);
     free(tstat2);
@@ -309,6 +339,8 @@ float *rh2_detect_events(uint32_t s_len, const float *sig,
     free(prefix_sum_sq);
     free(norm_signals);
     free(peaks);
+    perturb_free(p_peaks);
+    perturb_free(seg_perturbed);
 
     return events;
 }

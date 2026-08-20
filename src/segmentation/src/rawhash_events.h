@@ -8,23 +8,21 @@ extern "C" {
 #endif
 
 /**
- * Detect events using the RawHash v1.0 algorithm (ScrappieR9 compatible).
+ * Detect events using the RawHash v1.0 algorithm.
  *
- * @param s_len          Length of the input signal (pA, already 30-200 filtered).
- * @param sig            Input signal array (float32, pA values).
- * @param n_events       [out] Number of events produced.
- * @param window_length1 Short window length (default 3).
- * @param window_length2 Long window length (default 6).
- * @param threshold1     Short detector threshold (default 4.30265).
- * @param threshold2     Long detector threshold (default 2.57058).
- * @param peak_height    Minimum peak rise/fall (default 1.0).
- * @return Pointer to float array of events (caller must free via rh1_free).
+ * NOTE: reconstructed from rawhash_events.c's usage -- adjust if this
+ * doesn't match your original header (e.g. include guards, extra decls).
+ *
+ * delete_pct/insert_pct/shift_pct (each in [0, 100]) apply the
+ * --delete/--insert/--shift border perturbations (see perturb.h) to the
+ * detected peaks before events are computed. Pass 0.0 for no-op.
  */
 float *rh1_detect_events(uint32_t s_len, const float *sig,
                          uint32_t *n_events,
                          uint32_t window_length1, uint32_t window_length2,
                          float threshold1, float threshold2,
-                         float peak_height);
+                         float peak_height,
+                         double delete_pct, double insert_pct, double shift_pct);
 
 /** Free memory returned by rh1_detect_events. */
 void rh1_free(void *ptr);
@@ -33,4 +31,4 @@ void rh1_free(void *ptr);
 }
 #endif
 
-#endif
+#endif // RAWHASH_EVENTS_H

@@ -3,6 +3,7 @@
 set(SEG_SOURCES
     rawhash_events.c
     rawhash2_events.c
+    perturb.cpp
     signal_reader.cpp
     main.cpp
 )

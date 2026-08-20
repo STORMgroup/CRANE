@@ -61,6 +61,12 @@ struct Args {
     std::string method = "rawhash2";
     bool        r10    = false;
 
+    // Segmentation-border perturbation, applied delete -> insert -> shift.
+    // Each is a percentage in [0, 100]; 0 (the default) is a no-op.
+    double delete_pct = 0.0;
+    double insert_pct = 0.0;
+    double shift_pct  = 0.0;
+
     // Per-method optional overrides. nullopt = use default.
     std::optional<uint32_t> rh1_w1, rh1_w2, rh2_w1, rh2_w2,
                              rh2_min_seg, rh2_max_seg;
@@ -84,6 +90,16 @@ void print_usage(const char *prog) {
         "  -m, --method {rawhash,rawhash2}   Algorithm (default: rawhash2)\n"
         "      --r10                         Use RawHash2 R10.4.1 preset\n"
         "  -h, --help                        Show this message\n"
+        "\n"
+        "Segmentation-border perturbation (applied delete -> insert -> shift;\n"
+        "each is a percent in [0, 100], default 0 = no-op; nondeterministic,\n"
+        "no seed control):\n"
+        "      --delete <pct>    %% of segmentation borders to randomly delete,\n"
+        "                        merging the two adjacent events into one.\n"
+        "      --insert <pct>    %% of events to randomly split in half with a\n"
+        "                        new segmentation point at the midpoint.\n"
+        "      --shift  <pct>    %% of segmentation borders to randomly shift\n"
+        "                        left or right by one index.\n"
         "\n"
         "RawHash v1.0 parameters (override defaults 3/6/4.30265/2.57058/1.0):\n"
         "      --rh1-window1 <int>\n"
@@ -126,6 +142,12 @@ Args parse_args(int argc, char **argv) {
             a.method = next_arg(argc, argv, i, "--method");
         } else if (f == "--r10") {
             a.r10 = true;
+        } else if (f == "--delete") {
+            a.delete_pct = std::atof(next_arg(argc, argv, i, f.c_str()));
+        } else if (f == "--insert") {
+            a.insert_pct = std::atof(next_arg(argc, argv, i, f.c_str()));
+        } else if (f == "--shift") {
+            a.shift_pct = std::atof(next_arg(argc, argv, i, f.c_str()));
         } else if (f == "--rh1-window1") {
             a.rh1_w1 = static_cast<uint32_t>(std::atoi(next_arg(argc, argv, i, f.c_str())));
         } else if (f == "--rh1-window2") {
@@ -165,6 +187,12 @@ Args parse_args(int argc, char **argv) {
     if (a.method != "rawhash" && a.method != "rawhash2") {
         std::cerr << "Error: --method must be 'rawhash' or 'rawhash2'\n";
         std::exit(2);
+    }
+    for (double pct : {a.delete_pct, a.insert_pct, a.shift_pct}) {
+        if (pct < 0.0 || pct > 100.0) {
+            std::cerr << "Error: --delete/--insert/--shift must be in [0, 100]\n";
+            std::exit(2);
+        }
     }
     return a;
 }
@@ -228,7 +256,8 @@ int main(int argc, char **argv) {
                 static_cast<uint32_t>(r.signal_pA.size()),
                 r.signal_pA.data(), &n_events,
                 p.window_length1, p.window_length2,
-                p.threshold1, p.threshold2, p.peak_height);
+                p.threshold1, p.threshold2, p.peak_height,
+                args.delete_pct, args.insert_pct, args.shift_pct);
             if (!ev || n_events == 0) { ++n_skipped; if (ev) rh1_free(ev); continue; }
             write_tsv_line(fout, r.read_id, ev, n_events);
             rh1_free(ev);
@@ -260,7 +289,8 @@ int main(int argc, char **argv) {
                 p.window_length1, p.window_length2,
                 p.threshold1, p.threshold2, p.peak_height,
                 p.min_segment_length, p.max_segment_length,
-                &mean_sum, &std_dev_sum, &n_events_sum);
+                &mean_sum, &std_dev_sum, &n_events_sum,
+                args.delete_pct, args.insert_pct, args.shift_pct);
             if (!ev || n_events == 0) { ++n_skipped; if (ev) rh2_free(ev); continue; }
             write_tsv_line(fout, r.read_id, ev, n_events);
             rh2_free(ev);
