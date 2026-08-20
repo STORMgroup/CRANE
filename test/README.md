@@ -3,9 +3,9 @@
  This directory contains instructions to install the tools needed for processing datasets and generating results, as well as the following sub-directories:
 
  - [./data](./data/) contains the datasets used in the CRANE paper and their full versions, as well as scripts to fully process datasets for read-mapping.
- - [./evaluation](./evaluation) contains the scripts to run Rawhash2 on each of the datasets used in the paper, and summarize the results.
+ - [./evaluation](./evaluation) contains the scripts to run Rawhash2 and DTW analyses on each of the datasets used in the paper, and summarize the results.
  - [./scripts](./scripts) contains useful scripts for running tools and processing files.
-
+ - [./robustness](./robustness) contains scripts to perform a perturbation robustness analysis of CRANE.
 
 # Installing necessary tools
 
