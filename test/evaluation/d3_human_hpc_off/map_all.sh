@@ -5,7 +5,7 @@ THREAD=$1
 
 PREFIX="d3_human"
 PRESET="r10fast"
-HPC="hpc_on"
+HPC="hpc_off"
 
 bash ../../scripts/run_rawhash2_index.sh ${THREAD} ${PREFIX} ${PRESET} ${HPC}
 
