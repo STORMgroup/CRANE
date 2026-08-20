@@ -17,7 +17,7 @@ HPC=$8
 CRANE_PATH="../../src/crane"
 DATA_DIR="../../test/data/crane_datasets/CRANE_data/d0_ecoli_training"
 
-"$CRANE_PATH" "$MODEL" "${DATA_DIR}/d0_ecoli_training_${SEGMENTER}_events.tsv" "$PSTAY" "$PSKIP" -t $THREAD --window-size "${WINDOWSIZE}" > "${DATA_DIR}/d0_ecoli_training_${SEGMENTER}_events_corrected_${RUN_ID}.tsv"
+"$CRANE_PATH" "$MODEL" "${DATA_DIR}/d0_ecoli_training_${SEGMENTER}_events.tsv" "$PSTAY" "$PSKIP" -t $THREAD --window-size "${WINDOWSIZE}" --full-viterbi > "${DATA_DIR}/d0_ecoli_training_${SEGMENTER}_events_corrected_${RUN_ID}.tsv"
 
 
 # Map
