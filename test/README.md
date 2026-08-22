@@ -23,9 +23,10 @@ conda config --add channels bioconda
 conda config --add channels conda-forge
 conda config --set channel_priority strict
 
-# Recommended: Create an environment for compatability with Campolina
-conda env create -f environment.yml 
+# Create an environment for compatability with Campolina, and for scripts to function correctly
+conda env create -f environment.yml -y
 conda activate crane-env
+pip install -r requirements.txt
 
 # Create the bin:
 mkdir -p crane_env/bin && cd crane_env
