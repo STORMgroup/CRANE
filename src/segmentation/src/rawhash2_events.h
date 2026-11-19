@@ -27,7 +27,15 @@ float *rh2_detect_events(uint32_t s_len, const float *sig,
                          uint32_t min_seg_len, uint32_t max_seg_len,
                          double *mean_sum, double *std_dev_sum,
                          uint32_t *n_events_sum,
-                         double delete_pct, double insert_pct, double shift_pct);
+                         double delete_pct, double insert_pct, double shift_pct,
+                         uint32_t **event_ends);
+
+float *rh2_events_from_peaks(uint32_t s_len, const float *sig,
+                             const uint32_t *peaks, uint32_t n_peaks,
+                             uint32_t min_seg_len, uint32_t max_seg_len,
+                             double *mean_sum, double *std_dev_sum,
+                             uint32_t *n_events_sum,
+                             uint32_t *n_events, uint32_t **event_ends);
 
 /** Free memory returned by rh2_detect_events. */
 void rh2_free(void *ptr);

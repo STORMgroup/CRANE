@@ -137,7 +137,7 @@ static uint32_t gen_peaks(rh_detect_t *short_det, rh_detect_t *long_det,
 
 static float *gen_events(const uint32_t *peaks, uint32_t peak_size,
                          const float *prefix_sum,
-                         uint32_t s_len, uint32_t *n_events)
+                         uint32_t s_len, uint32_t *n_events, uint32_t **ends_out)
 {
     /* count valid peaks */
     uint32_t n_ev = 1; /* +1 for the last segment */
@@ -168,6 +168,13 @@ static float *gen_events(const uint32_t *peaks, uint32_t peak_size,
     double std_dev = sqrt(sum2 / n_ev - mean * mean);
     for (uint32_t i = 0; i < n_ev; ++i)
         events[i] = (events[i] - mean) / std_dev;
+
+    if (ends_out) {
+        uint32_t *ends = (uint32_t *)malloc(n_ev * sizeof(uint32_t));
+        for (uint32_t pi = 0; pi < n_ev - 1; pi++) ends[pi] = peaks[pi];
+        ends[n_ev - 1] = s_len;
+        *ends_out = ends;
+    }
 
     *n_events = n_ev;
     return events;
@@ -201,9 +208,11 @@ float *rh1_detect_events(uint32_t s_len, const float *sig,
                          uint32_t window_length1, uint32_t window_length2,
                          float threshold1, float threshold2,
                          float peak_height,
-                         double delete_pct, double insert_pct, double shift_pct)
+                         double delete_pct, double insert_pct, double shift_pct,
+                         uint32_t **event_ends)
 {
     *n_events = 0;
+    if (event_ends) *event_ends = NULL;
     if (s_len == 0) return NULL;
 
     float *prefix_sum = (float *)calloc(s_len + 1, sizeof(float));
@@ -239,7 +248,7 @@ float *rh1_detect_events(uint32_t s_len, const float *sig,
 
     float *events = NULL;
     if (n_p_peaks > 0)
-        events = gen_events(p_peaks, n_p_peaks, prefix_sum, s_len, n_events);
+        events = gen_events(p_peaks, n_p_peaks, prefix_sum, s_len, n_events, event_ends);
 
     free(tstat1);
     free(tstat2);

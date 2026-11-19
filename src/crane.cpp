@@ -291,8 +291,11 @@ vector<int> viterbi_fast(
 std::pair<std::vector<float>, std::vector<int>>
 remove_stays(const std::vector<int>& path,
              const std::vector<float>& events,
-             const HMM& hmm)
+             const HMM& hmm,
+             const std::vector<uint32_t>* pos_in = nullptr,
+             std::vector<uint32_t>* pos_out = nullptr)
 {
+    if (pos_out) { pos_out->clear(); pos_out->reserve(path.size()); }
     std::vector<float> out_events;
     std::vector<int>   out_states;
     out_events.reserve(path.size());
@@ -318,6 +321,7 @@ remove_stays(const std::vector<int>& path,
             if (count > 0) {
                 out_events.push_back(accum / count);
                 out_states.push_back(state);
+                if (pos_in && pos_out) pos_out->push_back((*pos_in)[i - 1]);
             }
             prev_state = abs_state;
             accum = events[i];
@@ -327,6 +331,7 @@ remove_stays(const std::vector<int>& path,
 
     if (count > 0) {
         out_events.push_back(accum / count);
+        if (pos_in && pos_out) pos_out->push_back((*pos_in)[path.size() - 1]);
     }
 
     return {out_events, out_states};
@@ -342,12 +347,12 @@ std::vector<float> remove_noise(
     std::vector<float> corrected_events = events;  // start as copy
 
     if (N == 0 || window_size == 0) return corrected_events;
-    if (window_size > N) return corrected_events;
 
     // enforce odd window size
     if (window_size % 2 == 0) {
         window_size++;
     }
+    if (window_size > N) return corrected_events;
     int halfW = (window_size - 1) / 2;
 
     float sum;
@@ -395,12 +400,12 @@ std::vector<float> remove_noise_with_stays(
     std::vector<float> corrected_events = events;  // start as copy
 
     if (N_stay_removed == 0 || window_size == 0) return corrected_events;
-    if (window_size > N_stay_removed) return corrected_events;
 
     // enforce odd window size
     if (window_size % 2 == 0) {
         window_size++;
     }
+    if (window_size > N_stay_removed) return corrected_events;
     int halfW = (window_size - 1) / 2;
 
     float sum;
@@ -440,6 +445,30 @@ std::vector<float> remove_noise_with_stays(
     return corrected_events;
 }
 
+static void correct_events(const HMM& hmm, vector<float>& events, vector<uint32_t>* pos,
+                           int window_size, bool removing_noise, bool removing_stays,
+                           bool full_viterbi)
+{
+    if (events.empty()) return;
+    vector<int> path = viterbi_fast(hmm, events, full_viterbi);
+
+    if (removing_stays) {
+        vector<uint32_t> new_pos;
+        auto result = remove_stays(path, events, hmm, pos, pos ? &new_pos : nullptr);
+        events = std::move(result.first);
+        path   = std::move(result.second);
+        if (pos) *pos = std::move(new_pos);
+    }
+
+    if (removing_noise) {
+        if (removing_stays) {
+            events = remove_noise(events, path, hmm, window_size);
+        } else {
+            events = remove_noise_with_stays(events, path, hmm, window_size);
+        }
+    }
+}
+
 // ================================
 // Per-thread work function
 // ================================
@@ -452,6 +481,9 @@ struct ThreadStats {
 void worker_thread(
     const HMM&   hmm,
     ifstream&    fin,
+    ifstream*    fpos_in,
+    ofstream*    fpos_out,
+    uint32_t     chunk_size,
     mutex&       input_mutex,
     mutex&       output_mutex,
     int          window_size,
@@ -465,13 +497,18 @@ void worker_thread(
 
     while (true) {
         // ---- grab next line under lock ----
-        string line;
+        string line, pline;
         {
             lock_guard<mutex> lk(input_mutex);
             while (getline(fin, line)) {
                 if (!line.empty()) break;
             }
             if (line.empty()) break;   // EOF
+            if (fpos_in) {
+                while (getline(*fpos_in, pline)) {
+                    if (!pline.empty()) break;
+                }
+            }
         }
 
         // ---- parse ----
@@ -485,26 +522,49 @@ void worker_thread(
             events.push_back(val);
         }
 
+        vector<uint32_t> pos;
+        if (fpos_in) {
+            stringstream ps(pline);
+            string pid;
+            ps >> pid;
+            if (pid != read_id) {
+                lock_guard<mutex> lk(output_mutex);
+                cerr << "Error: positions file out of sync (" << pid << " vs " << read_id << ")\n";
+                exit(1);
+            }
+            uint32_t p;
+            while (ps >> p) pos.push_back(p);
+            if (pos.size() != events.size()) {
+                lock_guard<mutex> lk(output_mutex);
+                cerr << "Error: read " << read_id << " has " << events.size()
+                     << " events but " << pos.size() << " positions\n";
+                exit(1);
+            }
+        }
+
         // ---- time the correction work ----
         auto t0 = std::chrono::steady_clock::now();
 
-        // run viterbi
-        vector<int> path = viterbi_fast(hmm, events, full_viterbi);
-
-        // remove stays
-        if (removing_stays) {
-            auto result = remove_stays(path, events, hmm);
-            events = std::move(result.first);
-            path   = std::move(result.second);
-        }
-
-        // remove noise
-        if (removing_noise) {
-            if (removing_stays) {
-                events = remove_noise(events, path, hmm, window_size);
-            } else {
-                events = remove_noise_with_stays(events, path, hmm, window_size);
+        if (chunk_size > 0) {
+            vector<float> out_ev;
+            vector<uint32_t> out_pos;
+            size_t i = 0;
+            while (i < events.size()) {
+                uint32_t c = (pos[i] - 1) / chunk_size;
+                size_t j = i;
+                while (j < events.size() && (pos[j] - 1) / chunk_size == c) ++j;
+                vector<float> ce(events.begin() + i, events.begin() + j);
+                vector<uint32_t> cp(pos.begin() + i, pos.begin() + j);
+                correct_events(hmm, ce, &cp, window_size, removing_noise, removing_stays, full_viterbi);
+                out_ev.insert(out_ev.end(), ce.begin(), ce.end());
+                out_pos.insert(out_pos.end(), cp.begin(), cp.end());
+                i = j;
             }
+            events = std::move(out_ev);
+            pos = std::move(out_pos);
+        } else {
+            correct_events(hmm, events, fpos_in ? &pos : nullptr, window_size,
+                           removing_noise, removing_stays, full_viterbi);
         }
 
         auto t1 = std::chrono::steady_clock::now();
@@ -520,6 +580,11 @@ void worker_thread(
                 cout << '\t' << v;
             }
             cout << '\n';
+            if (fpos_out) {
+                *fpos_out << read_id;
+                for (uint32_t p : pos) *fpos_out << '\t' << p;
+                *fpos_out << '\n';
+            }
         }
     }
 
@@ -537,6 +602,8 @@ int main(int argc, char* argv[]) {
     bool removing_stays = true;
     int  num_threads    = 1;
     bool full_viterbi   = false;
+    string pos_in_file, pos_out_file;
+    uint32_t chunk_size = 0;
 
     // ---- required positional args ----
     if (argc < 5) {
@@ -546,7 +613,8 @@ int main(int argc, char* argv[]) {
              << " [--window-size N]"
              << " [--no-noise-removal]"
              << " [--no-stay-removal]"
-             << " [--full-viterbi]\n";
+             << " [--full-viterbi]"
+             << " [--positions-in FILE --positions-out FILE [--chunk-size SAMPLES]]\n";
         return 1;
     }
 
@@ -577,6 +645,18 @@ int main(int argc, char* argv[]) {
         else if (arg == "--full-viterbi") {
             full_viterbi = true;
         }
+        else if (arg == "--positions-in") {
+            if (i + 1 >= argc) { cerr << "Error: --positions-in requires a value\n"; return 1; }
+            pos_in_file = argv[++i];
+        }
+        else if (arg == "--positions-out") {
+            if (i + 1 >= argc) { cerr << "Error: --positions-out requires a value\n"; return 1; }
+            pos_out_file = argv[++i];
+        }
+        else if (arg == "--chunk-size") {
+            if (i + 1 >= argc) { cerr << "Error: --chunk-size requires a value\n"; return 1; }
+            chunk_size = (uint32_t)stoul(argv[++i]);
+        }
         else {
             cerr << "Warning: unknown argument ignored: " << arg << "\n";
         }
@@ -590,6 +670,22 @@ int main(int argc, char* argv[]) {
     if (!fin.is_open()) {
         cerr << "Could not open event file: " << event_filename << "\n";
         return 1;
+    }
+
+    if (chunk_size > 0 && pos_in_file.empty()) {
+        cerr << "Error: --chunk-size requires --positions-in\n";
+        return 1;
+    }
+    ifstream fpos_in;
+    ofstream fpos_out;
+    if (!pos_in_file.empty()) {
+        fpos_in.open(pos_in_file);
+        if (!fpos_in.is_open()) { cerr << "Could not open positions file: " << pos_in_file << "\n"; return 1; }
+    }
+    if (!pos_out_file.empty()) {
+        if (pos_in_file.empty()) { cerr << "Error: --positions-out requires --positions-in\n"; return 1; }
+        fpos_out.open(pos_out_file);
+        if (!fpos_out.is_open()) { cerr << "Could not open positions output: " << pos_out_file << "\n"; return 1; }
     }
 
     // ---- shared synchronisation primitives ----
@@ -608,6 +704,9 @@ int main(int argc, char* argv[]) {
             worker_thread,
             std::cref(hmm),
             std::ref(fin),
+            fpos_in.is_open() ? &fpos_in : nullptr,
+            fpos_out.is_open() ? &fpos_out : nullptr,
+            chunk_size,
             std::ref(input_mutex),
             std::ref(output_mutex),
             window_size,

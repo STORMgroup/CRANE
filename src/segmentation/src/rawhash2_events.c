@@ -75,7 +75,8 @@ static float *comp_tstat(const float *prefix_sum,
  */
 static float *normalize_signal(const float *sig, uint32_t s_len,
                                double *mean_sum, double *std_dev_sum,
-                               uint32_t *n_events_sum, uint32_t *n_sig)
+                               uint32_t *n_events_sum, uint32_t *n_sig,
+                               uint32_t *kept_idx)
 {
     double sum = *mean_sum, sum2 = *std_dev_sum;
     for (uint32_t i = 0; i < s_len; ++i) {
@@ -94,8 +95,10 @@ static float *normalize_signal(const float *sig, uint32_t s_len,
     int k = 0;
     for (uint32_t i = 0; i < s_len; ++i) {
         float norm_val = (float)((sig[i] - mean) / std_dev);
-        if (norm_val < 3.0f && norm_val > -3.0f)
+        if (norm_val < 3.0f && norm_val > -3.0f) {
+            if (kept_idx) kept_idx[k] = i;
             events[k++] = norm_val;
+        }
     }
 
     *n_sig = (uint32_t)k;
@@ -207,7 +210,7 @@ static float calculate_mean_of_filtered_segment(float *segment,
 static float *gen_events(float *sig, const uint32_t *peaks, uint32_t peak_size,
                          uint32_t s_len, uint32_t min_seg_len,
                          uint32_t max_seg_len, const uint8_t *seg_perturbed,
-                         uint32_t *n_events)
+                         uint32_t *n_events, uint32_t *ends)
 {
     uint32_t n_ev = 0;
     for (uint32_t pi = 0; pi < peak_size; ++pi)
@@ -223,9 +226,11 @@ static float *gen_events(float *sig, const uint32_t *peaks, uint32_t peak_size,
         uint32_t segment_length = peaks[pi] - start_idx;
         int in_range = segment_length >= min_seg_len && segment_length < max_seg_len;
         int bypass = seg_perturbed && seg_perturbed[pi];
-        if (in_range || bypass)
+        if (in_range || bypass) {
+            if (ends) ends[n_written] = peaks[pi];
             events[n_written++] = calculate_mean_of_filtered_segment(
                 sig + start_idx, segment_length);
+        }
         start_idx = peaks[pi];
     }
 
@@ -279,16 +284,19 @@ float *rh2_detect_events(uint32_t s_len, const float *sig,
                          uint32_t min_seg_len, uint32_t max_seg_len,
                          double *mean_sum, double *std_dev_sum,
                          uint32_t *n_events_sum,
-                         double delete_pct, double insert_pct, double shift_pct)
+                         double delete_pct, double insert_pct, double shift_pct,
+                         uint32_t **event_ends)
 {
     *n_events = 0;
+    if (event_ends) *event_ends = NULL;
     if (s_len == 0) return NULL;
 
     /* Step 1: Normalize signal (z-score + 3-sigma filter) */
     uint32_t n_signals = 0;
+    uint32_t *kept_idx = event_ends ? (uint32_t *)malloc(s_len * sizeof(uint32_t)) : NULL;
     float *norm_signals = normalize_signal(sig, s_len, mean_sum, std_dev_sum,
-                                           n_events_sum, &n_signals);
-    if (n_signals == 0) { free(norm_signals); return NULL; }
+                                           n_events_sum, &n_signals, kept_idx);
+    if (n_signals == 0) { free(norm_signals); free(kept_idx); return NULL; }
 
     /* Step 2: Prefix sums on normalized signal */
     float *prefix_sum = (float *)calloc(n_signals + 1, sizeof(float));
@@ -329,9 +337,19 @@ float *rh2_detect_events(uint32_t s_len, const float *sig,
 
     /* Step 5: Generate events from peaks */
     float *events = NULL;
+    uint32_t *ends = (event_ends && n_p_peaks > 0) ? (uint32_t *)malloc(n_p_peaks * sizeof(uint32_t)) : NULL;
     if (n_p_peaks > 0)
         events = gen_events(norm_signals, p_peaks, n_p_peaks, n_signals,
-                            min_seg_len, max_seg_len, seg_perturbed, n_events);
+                            min_seg_len, max_seg_len, seg_perturbed, n_events, ends);
+
+    if (ends && events) {
+        for (uint32_t i = 0; i < *n_events; ++i)
+            ends[i] = kept_idx[ends[i] - 1] + 1;
+        *event_ends = ends;
+    } else {
+        free(ends);
+    }
+    free(kept_idx);
 
     free(tstat1);
     free(tstat2);
@@ -347,3 +365,48 @@ float *rh2_detect_events(uint32_t s_len, const float *sig,
 
 /** Free memory returned by rh2_detect_events. */
 void rh2_free(void *ptr) { free(ptr); }
+
+float *rh2_events_from_peaks(uint32_t s_len, const float *sig,
+                             const uint32_t *peaks, uint32_t n_peaks,
+                             uint32_t min_seg_len, uint32_t max_seg_len,
+                             double *mean_sum, double *std_dev_sum,
+                             uint32_t *n_events_sum,
+                             uint32_t *n_events, uint32_t **event_ends)
+{
+    *n_events = 0;
+    if (event_ends) *event_ends = NULL;
+    if (s_len == 0 || n_peaks == 0) return NULL;
+
+    uint32_t n_signals = 0;
+    uint32_t *kept_idx = (uint32_t *)malloc(s_len * sizeof(uint32_t));
+    float *norm = normalize_signal(sig, s_len, mean_sum, std_dev_sum, n_events_sum, &n_signals, kept_idx);
+    if (n_signals == 0) { free(norm); free(kept_idx); return NULL; }
+
+    double mean = (*mean_sum) / (*n_events_sum);
+    double std_dev = sqrt((*std_dev_sum) / (*n_events_sum) - mean * mean);
+    uint32_t *raw_to_norm = (uint32_t *)malloc(s_len * sizeof(uint32_t));
+    uint32_t k = 0;
+    for (uint32_t i = 0; i < s_len; ++i) {
+        float v = (float)((sig[i] - mean) / std_dev);
+        raw_to_norm[i] = (v < 3 && v > -3) ? k++ : UINT32_MAX;
+    }
+    uint32_t *remapped = (uint32_t *)malloc(n_peaks * sizeof(uint32_t));
+    uint32_t n_valid = 0;
+    for (uint32_t i = 0; i < n_peaks; ++i)
+        if (peaks[i] < s_len && raw_to_norm[peaks[i]] != UINT32_MAX)
+            remapped[n_valid++] = raw_to_norm[peaks[i]];
+    free(raw_to_norm);
+
+    float *events = NULL;
+    uint32_t *ends = (event_ends && n_valid) ? (uint32_t *)malloc(n_valid * sizeof(uint32_t)) : NULL;
+    if (n_valid)
+        events = gen_events(norm, remapped, n_valid, n_signals, min_seg_len, max_seg_len, NULL, n_events, ends);
+    if (ends && events) {
+        for (uint32_t i = 0; i < *n_events; ++i) ends[i] = kept_idx[ends[i] - 1] + 1;
+        *event_ends = ends;
+    } else {
+        free(ends);
+    }
+    free(remapped); free(norm); free(kept_idx);
+    return events;
+}

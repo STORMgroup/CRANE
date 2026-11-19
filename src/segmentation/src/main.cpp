@@ -6,6 +6,7 @@
 #include "rawhash2_events.h"
 #include "signal_reader.hpp"
 
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -13,6 +14,9 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <sstream>
+#include <unordered_map>
+#include <algorithm>
 #include <optional>
 #include <string>
 #include <vector>
@@ -58,7 +62,10 @@ RH2Params rh2_r10_defaults() {
 struct Args {
     std::string input;
     std::string output;
+    std::string positions;
+    uint32_t chunk_size = 0;
     std::string method = "rawhash2";
+    std::string peaks_in;
     bool        r10    = false;
 
     // Segmentation-border perturbation, applied delete -> insert -> shift.
@@ -85,9 +92,12 @@ void print_usage(const char *prog) {
         "  -i, --input  <path>    Signal file (FAST5/POD5/SLOW5/BLOW5) or\n"
         "                         a directory of signal files.\n"
         "  -o, --output <path>    Output TSV file path.\n"
+        "      --positions <path> Also write the exclusive end sample position of each event\n"
+        "      --chunk-size <int> Segment each chunk of <int> samples separately (default 0: whole read)\n"
         "\n"
         "Common:\n"
-        "  -m, --method {rawhash,rawhash2}   Algorithm (default: rawhash2)\n"
+        "  -m, --method {rawhash,rawhash2,peaks}  Algorithm (default: rawhash2)\n"
+        "      --peaks-in <path>  Event borders per read for -m peaks\n"
         "      --r10                         Use RawHash2 R10.4.1 preset\n"
         "  -h, --help                        Show this message\n"
         "\n"
@@ -138,6 +148,12 @@ Args parse_args(int argc, char **argv) {
             a.input = next_arg(argc, argv, i, "--input");
         } else if (f == "-o" || f == "--output") {
             a.output = next_arg(argc, argv, i, "--output");
+        } else if (f == "--peaks-in") {
+            a.peaks_in = next_arg(argc, argv, i, "--peaks-in");
+        } else if (f == "--chunk-size") {
+            a.chunk_size = static_cast<uint32_t>(std::stoul(next_arg(argc, argv, i, "--chunk-size")));
+        } else if (f == "--positions") {
+            a.positions = next_arg(argc, argv, i, "--positions");
         } else if (f == "-m" || f == "--method") {
             a.method = next_arg(argc, argv, i, "--method");
         } else if (f == "--r10") {
@@ -184,8 +200,11 @@ Args parse_args(int argc, char **argv) {
         print_usage(argv[0]);
         std::exit(2);
     }
-    if (a.method != "rawhash" && a.method != "rawhash2") {
-        std::cerr << "Error: --method must be 'rawhash' or 'rawhash2'\n";
+    if (a.method == "peaks" && a.peaks_in.empty()) {
+        std::cerr << "Error: -m peaks needs --peaks-in\n"; std::exit(2);
+    }
+    if (a.method != "rawhash" && a.method != "rawhash2" && a.method != "peaks") {
+        std::cerr << "Error: --method must be 'rawhash', 'rawhash2' or 'peaks'\n";
         std::exit(2);
     }
     for (double pct : {a.delete_pct, a.insert_pct, a.shift_pct}) {
@@ -207,6 +226,13 @@ void write_tsv_line(std::ostream &out, const std::string &read_id,
         std::snprintf(buf, sizeof(buf), "%.6f", events[i]);
         out << '\t' << buf;
     }
+    out << '\n';
+}
+
+void write_pos_line(std::ostream &out, const std::string &read_id,
+                    const uint32_t *pos, size_t n) {
+    out << read_id;
+    for (size_t i = 0; i < n; ++i) out << '\t' << pos[i];
     out << '\n';
 }
 
@@ -240,9 +266,71 @@ int main(int argc, char **argv) {
         return 1;
     }
 
+    std::ofstream fpos;
+    if (!args.positions.empty()) {
+        fpos.open(args.positions);
+        if (!fpos) { std::cerr << "Error: cannot open positions file: " << args.positions << "\n"; return 1; }
+    }
+    const bool want_pos = fpos.is_open();
+
     size_t n_written = 0, n_skipped = 0;
 
-    if (args.method == "rawhash") {
+    if (args.method == "peaks") {
+        RH2Params p = args.r10 ? rh2_r10_defaults() : RH2Params{};
+        if (args.rh2_min_seg) p.min_segment_length = *args.rh2_min_seg;
+        if (args.rh2_max_seg) p.max_segment_length = *args.rh2_max_seg;
+        std::unordered_map<std::string, std::vector<uint32_t>> borders;
+        {
+            std::ifstream fp(args.peaks_in);
+            if (!fp) { std::cerr << "Error: cannot open " << args.peaks_in << "\n"; return 1; }
+            std::string line;
+            while (std::getline(fp, line)) {
+                std::istringstream ss(line); std::string id, tok;
+                if (!std::getline(ss, id, '\t')) continue;
+                auto &v = borders[id];
+                while (std::getline(ss, tok, '\t')) if (!tok.empty()) v.push_back(static_cast<uint32_t>(std::stoul(tok)));
+                std::sort(v.begin(), v.end());
+            }
+        }
+        for (auto &r : reads) {
+            auto it = borders.find(r.read_id);
+            if (it == borders.end()) { ++n_skipped; continue; }
+            const std::vector<uint32_t> &B = it->second;
+            double mean_sum = 0.0, std_dev_sum = 0.0; uint32_t n_events_sum = 0;
+            const uint32_t L = static_cast<uint32_t>(r.signal_pA.size());
+            const uint32_t C = args.chunk_size ? args.chunk_size : L;
+            std::vector<float> evv; std::vector<uint32_t> endv, local;
+            for (uint32_t a0 = 0; a0 < L; a0 += C) {
+                const uint32_t n = std::min(C, L - a0);
+                local.clear();
+                for (auto b = std::lower_bound(B.begin(), B.end(), a0); b != B.end() && *b < a0 + n; ++b)
+                    local.push_back(*b - a0);
+                uint32_t n_events = 0; uint32_t *ends = nullptr;
+                float *ev = local.empty() ? nullptr :
+                    rh2_events_from_peaks(n, r.signal_pA.data() + a0, local.data(), (uint32_t)local.size(),
+                                          p.min_segment_length, p.max_segment_length,
+                                          &mean_sum, &std_dev_sum, &n_events_sum, &n_events,
+                                          want_pos ? &ends : nullptr);
+                if (local.empty()) {
+                    for (uint32_t i = 0; i < n; ++i) { mean_sum += r.signal_pA[a0 + i]; std_dev_sum += (double)r.signal_pA[a0 + i] * r.signal_pA[a0 + i]; }
+                    n_events_sum += n;
+                }
+                if (ev && n_events) {
+                    for (uint32_t k = 0; k < n_events; ++k) {
+                        if (args.chunk_size && !std::isfinite(ev[k])) continue;
+                        evv.push_back(ev[k]);
+                        if (ends) endv.push_back(ends[k] + a0);
+                    }
+                }
+                if (ev) rh2_free(ev);
+                free(ends);
+            }
+            if (evv.empty()) { ++n_skipped; continue; }
+            write_tsv_line(fout, r.read_id, evv.data(), evv.size());
+            if (want_pos) write_pos_line(fpos, r.read_id, endv.data(), endv.size());
+            ++n_written;
+        }
+    } else if (args.method == "rawhash") {
         RH1Params p;
         if (args.rh1_w1) p.window_length1 = *args.rh1_w1;
         if (args.rh1_w2) p.window_length2 = *args.rh1_w2;
@@ -251,16 +339,31 @@ int main(int argc, char **argv) {
         if (args.rh1_ph) p.peak_height    = *args.rh1_ph;
 
         for (auto &r : reads) {
-            uint32_t n_events = 0;
-            float *ev = rh1_detect_events(
-                static_cast<uint32_t>(r.signal_pA.size()),
-                r.signal_pA.data(), &n_events,
-                p.window_length1, p.window_length2,
-                p.threshold1, p.threshold2, p.peak_height,
-                args.delete_pct, args.insert_pct, args.shift_pct);
-            if (!ev || n_events == 0) { ++n_skipped; if (ev) rh1_free(ev); continue; }
-            write_tsv_line(fout, r.read_id, ev, n_events);
-            rh1_free(ev);
+            const uint32_t L = static_cast<uint32_t>(r.signal_pA.size());
+            const uint32_t C = args.chunk_size ? args.chunk_size : L;
+            std::vector<float> evv; std::vector<uint32_t> endv;
+            for (uint32_t a0 = 0; a0 < L; a0 += C) {
+                uint32_t n_events = 0;
+                uint32_t *ends = nullptr;
+                float *ev = rh1_detect_events(
+                    std::min(C, L - a0), r.signal_pA.data() + a0, &n_events,
+                    p.window_length1, p.window_length2,
+                    p.threshold1, p.threshold2, p.peak_height,
+                    args.delete_pct, args.insert_pct, args.shift_pct,
+                    want_pos ? &ends : nullptr);
+                if (ev && n_events) {
+                    for (uint32_t k = 0; k < n_events; ++k) {
+                        if (args.chunk_size && !std::isfinite(ev[k])) continue;
+                        evv.push_back(ev[k]);
+                        if (ends) endv.push_back(ends[k] + a0);
+                    }
+                }
+                if (ev) rh1_free(ev);
+                free(ends);
+            }
+            if (evv.empty()) { ++n_skipped; continue; }
+            write_tsv_line(fout, r.read_id, evv.data(), evv.size());
+            if (want_pos) write_pos_line(fpos, r.read_id, endv.data(), endv.size());
             ++n_written;
         }
     } else {
@@ -282,18 +385,33 @@ int main(int argc, char **argv) {
             double   mean_sum     = 0.0;
             double   std_dev_sum  = 0.0;
             uint32_t n_events_sum = 0;
-            uint32_t n_events     = 0;
-            float *ev = rh2_detect_events(
-                static_cast<uint32_t>(r.signal_pA.size()),
-                r.signal_pA.data(), &n_events,
-                p.window_length1, p.window_length2,
-                p.threshold1, p.threshold2, p.peak_height,
-                p.min_segment_length, p.max_segment_length,
-                &mean_sum, &std_dev_sum, &n_events_sum,
-                args.delete_pct, args.insert_pct, args.shift_pct);
-            if (!ev || n_events == 0) { ++n_skipped; if (ev) rh2_free(ev); continue; }
-            write_tsv_line(fout, r.read_id, ev, n_events);
-            rh2_free(ev);
+            const uint32_t L = static_cast<uint32_t>(r.signal_pA.size());
+            const uint32_t C = args.chunk_size ? args.chunk_size : L;
+            std::vector<float> evv; std::vector<uint32_t> endv;
+            for (uint32_t a0 = 0; a0 < L; a0 += C) {
+                uint32_t n_events = 0;
+                uint32_t *ends    = nullptr;
+                float *ev = rh2_detect_events(
+                    std::min(C, L - a0), r.signal_pA.data() + a0, &n_events,
+                    p.window_length1, p.window_length2,
+                    p.threshold1, p.threshold2, p.peak_height,
+                    p.min_segment_length, p.max_segment_length,
+                    &mean_sum, &std_dev_sum, &n_events_sum,
+                    args.delete_pct, args.insert_pct, args.shift_pct,
+                    want_pos ? &ends : nullptr);
+                if (ev && n_events) {
+                    for (uint32_t k = 0; k < n_events; ++k) {
+                        if (args.chunk_size && !std::isfinite(ev[k])) continue;
+                        evv.push_back(ev[k]);
+                        if (ends) endv.push_back(ends[k] + a0);
+                    }
+                }
+                if (ev) rh2_free(ev);
+                free(ends);
+            }
+            if (evv.empty()) { ++n_skipped; continue; }
+            write_tsv_line(fout, r.read_id, evv.data(), evv.size());
+            if (want_pos) write_pos_line(fpos, r.read_id, endv.data(), endv.size());
             ++n_written;
         }
     }

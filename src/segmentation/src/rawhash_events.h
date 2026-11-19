@@ -22,7 +22,8 @@ float *rh1_detect_events(uint32_t s_len, const float *sig,
                          uint32_t window_length1, uint32_t window_length2,
                          float threshold1, float threshold2,
                          float peak_height,
-                         double delete_pct, double insert_pct, double shift_pct);
+                         double delete_pct, double insert_pct, double shift_pct,
+                         uint32_t **event_ends);
 
 /** Free memory returned by rh1_detect_events. */
 void rh1_free(void *ptr);
