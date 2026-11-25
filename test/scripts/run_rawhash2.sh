@@ -6,6 +6,7 @@ PREFIX=$2
 PRESET=$3
 HPC=$4
 SEGMENTER=$5
+EVENTS_POS=$6   # optional: end sample position of each event (enables chunked mapping)
 
 EXEC="rawhash2"
 INDEX="./index/${PREFIX}_${HPC}_rawhash2_index_${PRESET}.ind"
@@ -14,6 +15,10 @@ SIGNALS="../../data/crane_datasets/CRANE_data/${PREFIX}_small/${PREFIX}_small.po
 OUTDIR="out_${SEGMENTER}"
 EVENTS="../../data/crane_datasets/CRANE_data/${PREFIX}_small/${PREFIX}_${SEGMENTER}_events.tsv"
 PARAMS="-w 0 --events-file ${EVENTS}"
+
+if [[ -n "$EVENTS_POS" ]]; then
+    PARAMS="${PARAMS} --events-pos-file ${EVENTS_POS}"
+fi
 
 if [[ "$HPC" == "hpc_off" ]]; then
     PARAMS="${PARAMS} --sig-diff -1"

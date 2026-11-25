@@ -11,17 +11,20 @@ bash ../../scripts/run_rawhash2_index.sh ${THREAD} ${PREFIX} ${PRESET} ${HPC}
 
 # Map
 
-bash ../../scripts/run_rawhash2_corrected.sh ${THREAD} ${PREFIX} ${PRESET} ${HPC} scrappieR9
+# Event position files (end sample of each event) so RawHash2 maps chunk by chunk
+DATA="../../data/crane_datasets/CRANE_data/${PREFIX}_small"
 
-bash ../../scripts/run_rawhash2.sh ${THREAD} ${PREFIX} ${PRESET} ${HPC} scrappieR9
+bash ../../scripts/run_rawhash2_corrected.sh ${THREAD} ${PREFIX} ${PRESET} ${HPC} scrappieR9 "${DATA}/${PREFIX}_scrappieR9_positions_corrected_${HPC}.tsv"
 
-bash ../../scripts/run_rawhash2_corrected.sh ${THREAD} ${PREFIX} ${PRESET} ${HPC} scrappieR10
+bash ../../scripts/run_rawhash2.sh ${THREAD} ${PREFIX} ${PRESET} ${HPC} scrappieR9 "${DATA}/${PREFIX}_scrappieR9_positions.tsv"
 
-bash ../../scripts/run_rawhash2.sh ${THREAD} ${PREFIX} ${PRESET} ${HPC} scrappieR10
+bash ../../scripts/run_rawhash2_corrected.sh ${THREAD} ${PREFIX} ${PRESET} ${HPC} scrappieR10 "${DATA}/${PREFIX}_scrappieR10_positions_corrected_${HPC}.tsv"
 
-bash ../../scripts/run_rawhash2_corrected.sh ${THREAD} ${PREFIX} ${PRESET} ${HPC} campolina
+bash ../../scripts/run_rawhash2.sh ${THREAD} ${PREFIX} ${PRESET} ${HPC} scrappieR10 "${DATA}/${PREFIX}_scrappieR10_positions.tsv"
 
-bash ../../scripts/run_rawhash2.sh ${THREAD} ${PREFIX} ${PRESET} ${HPC} campolina
+bash ../../scripts/run_rawhash2_corrected.sh ${THREAD} ${PREFIX} ${PRESET} ${HPC} campolina "${DATA}/${PREFIX}_campolina_positions_corrected_${HPC}.tsv"
+
+bash ../../scripts/run_rawhash2.sh ${THREAD} ${PREFIX} ${PRESET} ${HPC} campolina "${DATA}/${PREFIX}_campolina_positions.tsv"
 
 # Annotate
 

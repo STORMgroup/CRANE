@@ -37,7 +37,7 @@ mkdir -p crane_env/bin && cd crane_env
 # If this doesn't work, 1) try building with make instead of cmake, and 2) make sure you are using gcc 11+
 git clone --recursive https://github.com/STORMgroup/RawHash2.git rawhash2 \
   && cd rawhash2 \
-  && git checkout 92366afb09df9fa791e7705414e1372f487912ed \
+  && git checkout b636c3347cc008b2fe163f6250497528f9a42ad5 \
   && git submodule update --init --recursive \
   && make \
   && cp ./bin/rawhash2 ../bin/ && cd ..

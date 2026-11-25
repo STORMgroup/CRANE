@@ -18,14 +18,19 @@ if [[ "$HPC" == "hpc_off" ]]; then
     PARAMS="${PARAMS} --sig-diff -1"
 fi
 
-echo "Creating index..."
-rawhash2 -x r10 -t ${THREAD} -p "${PORE}" ${PARAMS} \
--d "./indexes/rawhash2_training_index_baseline.ind" \
-${REF}
+# Same index (and naming) as parameter_search.sh, shared between the two
+if [ -f "indexes/rawhash2_training_index_${HPC}.ind" ]; then
+  echo "Index already exists, continuing..."
+else
+  echo "Creating index..."
+  rawhash2 -x r10 -t ${THREAD} -p "${PORE}" ${PARAMS} \
+  -d "./indexes/rawhash2_training_index_${HPC}.ind" \
+  ${REF}
+fi
 
 
 EXEC="rawhash2"
-INDEX="./indexes/rawhash2_training_index_baseline.ind"
+INDEX="./indexes/rawhash2_training_index_${HPC}.ind"
 SIGNALS="../../test/data/crane_datasets/CRANE_data/d0_ecoli_training/"
 GT="../../test/data/crane_datasets/CRANE_data/d0_ecoli_training/d0_ecoli_training_true_mappings.paf"
 
@@ -36,7 +41,8 @@ mkdir -p "$OUTDIR"
 
 SEGMENTER="scrappieR9"
 EVENTS="${DATA_DIR}/d0_ecoli_training_${SEGMENTER}_events.tsv"
-PARAMS="--r10 -w 0 --events-file ${EVENTS}"
+POSITIONS="${DATA_DIR}/d0_ecoli_training_${SEGMENTER}_positions.tsv"   # enables chunked mapping
+PARAMS="--r10 -w 0 --events-file ${EVENTS} --events-pos-file ${POSITIONS}"
 
 if [[ "$HPC" == "hpc_off" ]]; then
     PARAMS="${PARAMS} --sig-diff -1"
@@ -65,7 +71,8 @@ echo "${SEGMENTER} F1 Score: ${F1}"
 
 SEGMENTER="scrappieR10"
 EVENTS="${DATA_DIR}/d0_ecoli_training_${SEGMENTER}_events.tsv"
-PARAMS="--r10 -w 0 --events-file ${EVENTS}"
+POSITIONS="${DATA_DIR}/d0_ecoli_training_${SEGMENTER}_positions.tsv"   # enables chunked mapping
+PARAMS="--r10 -w 0 --events-file ${EVENTS} --events-pos-file ${POSITIONS}"
 
 if [[ "$HPC" == "hpc_off" ]]; then
     PARAMS="${PARAMS} --sig-diff -1"
@@ -94,7 +101,8 @@ echo "${SEGMENTER} F1 Score: ${F1}"
 
 SEGMENTER="campolina"
 EVENTS="${DATA_DIR}/d0_ecoli_training_${SEGMENTER}_events.tsv"
-PARAMS="--r10 -w 0 --events-file ${EVENTS}"
+POSITIONS="${DATA_DIR}/d0_ecoli_training_${SEGMENTER}_positions.tsv"   # enables chunked mapping
+PARAMS="--r10 -w 0 --events-file ${EVENTS} --events-pos-file ${POSITIONS}"
 
 rawhash2 -x r10 -t ${THREAD} ${PARAMS} \
 -o "${OUTDIR}/rawhash2_${SEGMENTER}.paf" \

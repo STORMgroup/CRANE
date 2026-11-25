@@ -10,7 +10,7 @@ START_TIME=$(date +%s)
 
 # Derive a unique tag for this run so parallel runs don't collide
 MODEL_TAG=$(basename "$MODEL" | sed 's/\.[^.]*$//')
-RUN_ID="${MODEL_TAG}_${SEGMENTER}"
+RUN_ID="${MODEL_TAG}_${SEGMENTER}_${HPC}"
 
 echo "========================================"
 echo "Parameter search starting"
@@ -65,10 +65,19 @@ fi
 # ---------------------------------------------------------------------------
 
 get_f1() {
-    local pstay=$1 pskip=$2 winsize=$3
-    local result
-    result=$(bash correct_and_map_F1.sh "$pstay" "$pskip" "$winsize" "$THREAD" "$MODEL" "$SEGMENTER" "$RUN_ID" "$HPC" 2>/dev/null)
-    echo "$result" | grep "F1 Score:" | awk '{print $3}'
+    local pstay=$1 pskip=$2 winsize=$3 varscale=${4:-$VARSCALE} blend=${5:-$BLEND}
+    local result f1
+    local errlog="logs/helper_${RUN_ID}.err"
+    mkdir -p logs
+    result=$(bash correct_and_map_F1.sh "$pstay" "$pskip" "$winsize" "$THREAD" "$MODEL" "$SEGMENTER" "$RUN_ID" "$HPC" "$varscale" "$blend" 2>"$errlog") || true
+    f1=$(echo "$result" | grep "F1 Score:" | awk '{print $3}')
+    if [ -z "$f1" ]; then
+        # fail fast (set -e aborts the search) instead of silently scoring nothing
+        echo "ERROR: no F1 for PSTAY=$pstay PSKIP=$pskip WINDOWSIZE=$winsize VARSCALE=$varscale BLEND=$blend; see $errlog:" >&2
+        tail -n 20 "$errlog" >&2
+        return 1
+    fi
+    echo "$f1"
 }
 
 fp_gt() { awk -v a="$1" -v b="$2" 'BEGIN { exit !(a > b) }'; }
@@ -189,6 +198,8 @@ echo "Phase 1: Grid search (WINDOWSIZE=20)"
 echo "========================================"
 
 WINDOWSIZE=20
+VARSCALE=1
+BLEND=0
 GRID_VALS="0.0 0.025 0.05 0.1 0.2 0.3"
 
 BEST_F1="-1"
@@ -213,11 +224,43 @@ echo ""
 echo "Grid search best: PSTAY=$PSTAY PSKIP=$PSKIP F1=$BEST_F1"
 
 # ---------------------------------------------------------------------------
-# Phase 2: Multi-scale hill-climb for pstay/pskip
+# Phase 2: Joint grid over variance scale x blend at the grid-best pstay/pskip
+# (VARSCALE=1, BLEND=0 was already scored by Phase 1)
 # ---------------------------------------------------------------------------
 echo ""
 echo "========================================"
-echo "Phase 2: Multi-scale hill-climb for P_STAY and P_SKIP (WINDOWSIZE=20)"
+echo "Phase 2: Joint VARSCALE x BLEND grid at P_STAY=$PSTAY P_SKIP=$PSKIP (WINDOWSIZE=$WINDOWSIZE)"
+echo "========================================"
+
+VARSCALE_VALS="0.75 1 1.5 2 3 4 6 8"
+BLEND_VALS="0 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8"
+
+for VS in $VARSCALE_VALS; do
+    for BL in $BLEND_VALS; do
+        if [ "$VS" = "1" ] && [ "$BL" = "0" ]; then
+            continue
+        fi
+        echo "  Testing VARSCALE=$VS BLEND=$BL..."
+        F1=$(get_f1 "$PSTAY" "$PSKIP" "$WINDOWSIZE" "$VS" "$BL")
+        echo "    F1=$F1"
+        if fp_gt "$F1" "$BEST_F1"; then
+            BEST_F1=$F1
+            VARSCALE=$VS
+            BLEND=$BL
+            echo "    --> New best!"
+        fi
+    done
+done
+
+echo ""
+echo "Best VARSCALE=$VARSCALE BLEND=$BLEND F1=$BEST_F1"
+
+# ---------------------------------------------------------------------------
+# Phase 3: Multi-scale hill-climb for pstay/pskip
+# ---------------------------------------------------------------------------
+echo ""
+echo "========================================"
+echo "Phase 3: Multi-scale hill-climb for P_STAY and P_SKIP (WINDOWSIZE=$WINDOWSIZE, VARSCALE=$VARSCALE, BLEND=$BLEND)"
 echo "========================================"
 
 for STEP in 0.02 0.01 0.005; do
@@ -242,5 +285,8 @@ echo "  HPC       = $HPC"
 echo "  Total time= ${ELAPSED} seconds"
 echo "  P_STAY    = $PSTAY"
 echo "  P_SKIP    = $PSKIP"
+echo "  WINDOWSIZE= $WINDOWSIZE"
+echo "  VARSCALE  = $VARSCALE"
+echo "  BLEND     = $BLEND"
 echo "  F1 Score  = $BEST_F1"
 echo "========================================"

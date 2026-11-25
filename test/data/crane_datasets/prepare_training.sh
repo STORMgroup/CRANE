@@ -26,9 +26,12 @@ minimap2 -x map-ont -t "${THREAD}" -o "$PAF_FILE" "$REF_FILE" "$FASTQ_FILE"
 # Generate events
 SEGMENTER="../../../src/segmentation/bin/generate_events"
 
-"$SEGMENTER" -m rawhash  --r10 -i "$DATA_DIR" -o "${DATA_DIR}/${PREFIX}_scrappieR9_events.tsv"
+# Segment (and correct) each chunk of CHUNK_SIZE signal samples separately
+CHUNK_SIZE=4000
 
-"$SEGMENTER" -m rawhash2 --r10 -i "$DATA_DIR" -o "${DATA_DIR}/${PREFIX}_scrappieR10_events.tsv"
+"$SEGMENTER" -m rawhash  --r10 -i "$DATA_DIR" -o "${DATA_DIR}/${PREFIX}_scrappieR9_events.tsv" --chunk-size "$CHUNK_SIZE" --positions "${DATA_DIR}/${PREFIX}_scrappieR9_positions.tsv"
+
+"$SEGMENTER" -m rawhash2 --r10 -i "$DATA_DIR" -o "${DATA_DIR}/${PREFIX}_scrappieR10_events.tsv" --chunk-size "$CHUNK_SIZE" --positions "${DATA_DIR}/${PREFIX}_scrappieR10_positions.tsv"
 
 # Create and campolina events
 
@@ -39,10 +42,10 @@ SIGNALS="${DATA_DIR}/"
 MODEL="${CAMPOLINA_PATH}/weights/R10_model.pth"
 
 
-python "${INFERENCE}" --pod5_dir "${SIGNALS}" --model_path "${MODEL}" --workers 1 --bs 256 --gpu 0
+python "${INFERENCE}" --pod5_dir "${SIGNALS}" --model_path "${MODEL}" --tgt_dir "${DATA_DIR}" --abbrev "${PREFIX}_campolina" --workers 1 --bs 256 --gpu 0
 
 PARQTOE="../../scripts/convert_parquet_to_events.py"
 TARGET="${DATA_DIR}/${PREFIX}_campolina_events.tsv"
-PARQUET="test_multithread_events.parquet"
+PARQUET="${DATA_DIR}/${PREFIX}_campolina_events.parquet"
 
-python "${PARQTOE}" --parquet "${PARQUET}" --pod5 "${SIGNALS}" --target "${TARGET}"
+python "${PARQTOE}" --parquet "${PARQUET}" --pod5 "${SIGNALS}" --target "${TARGET}" --positions "${DATA_DIR}/${PREFIX}_campolina_positions.tsv"

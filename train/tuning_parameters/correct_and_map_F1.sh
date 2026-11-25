@@ -11,13 +11,21 @@ MODEL=$5
 SEGMENTER=$6
 RUN_ID=$7  # Unique tag (e.g. modelname_segmenter) to avoid collisions between parallel runs
 HPC=$8
+VARSCALE=${9:-1}  # emission variance multiplier (crane --var-scale); 1 = unchanged
+BLEND=${10:-0}    # blend toward expected mean (crane_fb --blend); 0 = unchanged
 
 # Correct
 
 CRANE_PATH="../../src/crane"
 DATA_DIR="../../test/data/crane_datasets/CRANE_data/d0_ecoli_training"
 
-"$CRANE_PATH" "$MODEL" "${DATA_DIR}/d0_ecoli_training_${SEGMENTER}_events.tsv" "$PSTAY" "$PSKIP" -t $THREAD --window-size "${WINDOWSIZE}" --full-viterbi > "${DATA_DIR}/d0_ecoli_training_${SEGMENTER}_events_corrected_${RUN_ID}.tsv"
+# Correct each chunk of CHUNK_SIZE signal samples separately (matches the
+# segmentation chunks from prepare_training.sh and RawHash2's default --chunk-size)
+CHUNK_SIZE=4000
+POSITIONS="${DATA_DIR}/d0_ecoli_training_${SEGMENTER}_positions.tsv"
+CORRECTED_POSITIONS="${DATA_DIR}/d0_ecoli_training_${SEGMENTER}_positions_corrected_${RUN_ID}.tsv"
+
+"$CRANE_PATH" "$MODEL" "${DATA_DIR}/d0_ecoli_training_${SEGMENTER}_events.tsv" "$PSTAY" "$PSKIP" -t $THREAD --window-size "${WINDOWSIZE}" --var-scale "${VARSCALE}" --blend "${BLEND}" --positions-in "${POSITIONS}" --chunk-size "${CHUNK_SIZE}" --positions-out "${CORRECTED_POSITIONS}" > "${DATA_DIR}/d0_ecoli_training_${SEGMENTER}_events_corrected_${RUN_ID}.tsv"
 
 
 # Map
@@ -28,7 +36,7 @@ SIGNALS="../../test/data/crane_datasets/CRANE_data/d0_ecoli_training/"
 
 OUTDIR="out_rh2_${RUN_ID}"
 EVENTS="${DATA_DIR}/d0_ecoli_training_${SEGMENTER}_events_corrected_${RUN_ID}.tsv"
-PARAMS="--r10 -w 0 --events-file ${EVENTS}"
+PARAMS="--r10 -w 0 --events-file ${EVENTS} --events-pos-file ${CORRECTED_POSITIONS}"
 
 if [[ "$HPC" == "hpc_off" ]]; then
     PARAMS="${PARAMS} --sig-diff -1"
