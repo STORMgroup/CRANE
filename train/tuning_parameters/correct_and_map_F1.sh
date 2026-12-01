@@ -1,50 +1,70 @@
 #!/bin/bash
 set -e
 
-# This is a helper script which corrects and maps the training reads, then returns the F1 score
+# Helper: segments, (optionally) CRANE-corrects, and maps the training reads with a single
+# rawhash2 call, then prints the F1 score ("F1 Score: <f1>").
+#
+# Usage:
+#   bash correct_and_map_F1.sh <THREAD> <HMM|none> <RUN_ID> <HPC> <PSTAY> <PSKIP> <VARSCALE> <BLEND> campolina
+#   bash correct_and_map_F1.sh <THREAD> <HMM|none> <RUN_ID> <HPC> <PSTAY> <PSKIP> <VARSCALE> <BLEND> <W1> <W2> <T1> <T2> <PEAK>
+#
+#   HMM=none     no CRANE correction (PSTAY..BLEND are ignored; pass "-")
+#   campolina    segment with the Campolina GPU plugin
+#   W1..PEAK     segment with RawHash2's built-in (scrappie) detector using these parameters:
+#                --seg-window-length1/2, --seg-threshold1/2, --seg-peak-height
+#   RUN_ID       unique tag (output directory) so parallel runs don't collide
+#   HPC          hpc_on | hpc_off
+#
+# Environment overrides:
+#   LIBCRANE          CRANE shared library     (default ../../src/libcrane.so)
+#   CAMPOLINA_PLUGIN  Campolina GPU plugin     (default ../../test/crane_env/campolina_plugin/gpu/libseg_campolina.so)
+#   CAMPOLINA_GPU     CUDA device for Campolina (default 0)
 
-PSTAY=$1
-PSKIP=$2
-WINDOWSIZE=$3
-THREAD=$4
-MODEL=$5
-SEGMENTER=$6
-RUN_ID=$7  # Unique tag (e.g. modelname_segmenter) to avoid collisions between parallel runs
-HPC=$8
-VARSCALE=${9:-1}  # emission variance multiplier (crane --var-scale); 1 = unchanged
-BLEND=${10:-0}    # blend toward expected mean (crane_fb --blend); 0 = unchanged
+THREAD=$1
+MODEL=$2
+RUN_ID=$3
+HPC=$4
+PSTAY=$5
+PSKIP=$6
+VARSCALE=$7
+BLEND=$8
+shift 8
 
-# Correct
+LIBCRANE=${LIBCRANE:-../../src/libcrane.so}
+CAMPOLINA_PLUGIN=${CAMPOLINA_PLUGIN:-../../test/crane_env/campolina_plugin/gpu/libseg_campolina.so}
+CAMPOLINA_GPU=${CAMPOLINA_GPU:-0}
 
-CRANE_PATH="../../src/crane"
-DATA_DIR="../../test/data/crane_datasets/CRANE_data/d0_ecoli_training"
+# Segmentation
+if [[ "$1" == "campolina" && $# -eq 1 ]]; then
+    SEG_PARAMS="--seg-plugin ${CAMPOLINA_PLUGIN} --seg-plugin-args gpu=${CAMPOLINA_GPU}"
+elif [[ $# -eq 5 ]]; then
+    SEG_PARAMS="--seg-window-length1 $1 --seg-window-length2 $2 --seg-threshold1 $3 --seg-threshold2 $4 --seg-peak-height $5"
+else
+    echo "ERROR: expected 'campolina' or 5 scrappie parameters (W1 W2 T1 T2 PEAK), got: $*" >&2
+    exit 1
+fi
 
-# Correct each chunk of CHUNK_SIZE signal samples separately (matches the
-# segmentation chunks from prepare_training.sh and RawHash2's default --chunk-size)
-CHUNK_SIZE=4000
-POSITIONS="${DATA_DIR}/d0_ecoli_training_${SEGMENTER}_positions.tsv"
-CORRECTED_POSITIONS="${DATA_DIR}/d0_ecoli_training_${SEGMENTER}_positions_corrected_${RUN_ID}.tsv"
-
-"$CRANE_PATH" "$MODEL" "${DATA_DIR}/d0_ecoli_training_${SEGMENTER}_events.tsv" "$PSTAY" "$PSKIP" -t $THREAD --window-size "${WINDOWSIZE}" --var-scale "${VARSCALE}" --blend "${BLEND}" --positions-in "${POSITIONS}" --chunk-size "${CHUNK_SIZE}" --positions-out "${CORRECTED_POSITIONS}" > "${DATA_DIR}/d0_ecoli_training_${SEGMENTER}_events_corrected_${RUN_ID}.tsv"
-
+# CRANE correction (done inside rawhash2, per chunk, right after segmentation + normalization)
+if [[ "$MODEL" == "none" ]]; then
+    CRANE_PARAMS=""
+else
+    CRANE_PARAMS="--crane ${LIBCRANE} --crane-hmm ${MODEL} --crane-params ${PSTAY},${PSKIP},${VARSCALE},${BLEND}"
+fi
 
 # Map
 
-EXEC="rawhash2"
 INDEX="./indexes/rawhash2_training_index_${HPC}.ind"
 SIGNALS="../../test/data/crane_datasets/CRANE_data/d0_ecoli_training/"
-
 OUTDIR="out_rh2_${RUN_ID}"
-EVENTS="${DATA_DIR}/d0_ecoli_training_${SEGMENTER}_events_corrected_${RUN_ID}.tsv"
-PARAMS="--r10 -w 0 --events-file ${EVENTS} --events-pos-file ${CORRECTED_POSITIONS}"
 
+PARAMS="-w 0"
 if [[ "$HPC" == "hpc_off" ]]; then
     PARAMS="${PARAMS} --sig-diff -1"
 fi
 
 mkdir -p "$OUTDIR"
 
-rawhash2 -x r10 -t ${THREAD} ${PARAMS} \
+rawhash2 -x r10 -t ${THREAD} ${PARAMS} ${SEG_PARAMS} ${CRANE_PARAMS} \
 -o "${OUTDIR}/corrected_rawhash2.paf" \
 "${INDEX}" \
 ${SIGNALS}
